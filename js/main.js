@@ -4,11 +4,12 @@ import { generate, levelParams, dailyParams, addLocks, blocker, DIFFICULTIES, SH
 // ---------------------------------------------------------------- stato
 const STORE_KEY = 'frecce3d.v1';
 const save = (() => {
-  const s = { diff: 'normale', levels: {}, sound: true, perfect: false, fog: false, daily: { streak: 0, last: null, times: {} } };
+  const s = { diff: 'normale', levels: {}, sound: true, locks: false, perfect: false, fog: false, daily: { streak: 0, last: null, times: {} } };
   try { Object.assign(s, JSON.parse(localStorage.getItem(STORE_KEY) || '{}')); } catch (e) { /* vuoto */ }
   s.levels = { facile: 1, normale: 1, difficile: 1, esperto: 1, ...s.levels };
   s.daily = { streak: 0, last: null, times: {}, ...s.daily };
-  if (!DIFFICULTIES[s.diff]) s.diff = 'normale';
+  // Facile non è più in elenco: chi era lì passa a Normale
+  if (!DIFFICULTIES[s.diff] || s.diff === 'facile') s.diff = 'normale';
   return s;
 })();
 const persist = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(save)); } catch (e) { /* vuoto */ } };
@@ -214,14 +215,14 @@ let genCache = { key: null, data: null };
 let loadToken = 0;
 function loadLevel(z = 1) {
   const level = curLevel();
-  const key = `${curSlot()}:${level}`;
+  const key = `${curSlot()}:${level}:${save.locks ? 'L' : ''}`;
   const token = ++loadToken;
   if (genCache.key === key) { buildLevel(level, genCache.data, z); return; }
   $('loading').classList.add('show');
   setTimeout(() => {
     const p = daily ? dailyParams(level) : levelParams(level, save.diff);
     const data = { p, ...generate(p) };
-    addLocks(data.board, data.arrows, p.seed, p.lockFrac);
+    addLocks(data.board, data.arrows, p.seed, save.locks ? p.lockFrac : 0);
     genCache = { key, data };
     if (token === loadToken) buildLevel(level, data, z);
     $('loading').classList.remove('show');
@@ -818,8 +819,13 @@ $('daily').onclick = () => startGame(true);
 document.querySelectorAll('.chip').forEach((c) => c.addEventListener('click', () => {
   const k = c.dataset.opt;
   save[k] = !save[k]; persist(); refreshHome();
-  toast(k === 'perfect' ? (save.perfect ? 'Perfetto: un solo errore e si ricomincia' : 'Perfetto disattivato')
-    : (save.fog ? 'Nebbia: vedi solo le frecce al centro' : 'Nebbia disattivata'));
+  const msg = {
+    locks: save.locks ? 'Lucchetti attivi (da livello 3)' : 'Lucchetti disattivati',
+    perfect: save.perfect ? 'Perfetto: un solo errore e si ricomincia' : 'Perfetto disattivato',
+    fog: save.fog ? 'Nebbia: vedi solo le frecce al centro' : 'Nebbia disattivata',
+  };
+  toast(msg[k]);
+  if (k === 'locks') loadLevel(1.25); // aggiorna l'anteprima
 }));
 $('back').onclick = goHome;
 $('hint').onclick = useHint;
@@ -838,10 +844,11 @@ const HOWTO = 'Ogni freccia scorre solo nel verso in cui punta.\n\n' +
   '• Tocca una freccia: scorre sulla superficie (salendo anche sulle pareti interne) e vola via dal primo spigolo sporgente, se la strada è libera.\n' +
   '• Se incontra un\'altra freccia si scontra e perdi una vita.\n' +
   '• Le frecce possono piegarsi e girare attorno agli spigoli.\n' +
-  '• Le frecce col lucchetto si aprono solo dopo aver liberato il numero di frecce indicato: toccarle prima non costa vite.\n' +
+  '• Con i Lucchetti attivi, le frecce col lucchetto si aprono solo dopo aver liberato il numero di frecce indicato: toccarle prima non costa vite.\n' +
   '• Libera tutte le frecce per completare il livello. Ogni livello ha sempre una soluzione.\n' +
   '• Andando avanti i solidi cambiano forma e i livelli diventano più difficili.\n\n' +
-  'Varianti\n' +
+  'Varianti (tutte spente = gioco classico)\n' +
+  '• Lucchetti: dal livello 3 alcune frecce sono bloccate da un lucchetto numerato.\n' +
   '• Perfetto: una sola vita, al primo scontro si ricomincia.\n' +
   '• Nebbia: vedi solo le frecce vicine al centro dello schermo; ruota e ingrandisci per esplorare.\n' +
   '• Sfida del giorno: un livello nuovo ogni giorno, con tempo e serie di giorni consecutivi.\n' +
@@ -862,11 +869,12 @@ $('settings-btn').onclick = () => {
   };
   showModal('Impostazioni', '', [
     mkRow('Suoni', 'sound', () => { if (save.sound) unlockAudio(); }),
+    mkRow('Lucchetti', 'locks', () => toast('Vale dal prossimo livello')),
     mkRow('Nebbia', 'fog', () => updateHud()),
     mkRow('Perfetto (1 vita)', 'perfect', () => toast('Vale dal prossimo livello')),
     { label: 'Come si gioca', fn: () => showModal('Come si gioca', HOWTO, [{ label: 'Chiudi', cls: 'primary', fn: hideModal }]) },
     { label: 'Azzera progressi', cls: 'ghost', fn: () => {
-      save.levels = { facile: 1, normale: 1, difficile: 1, esperto: 1 }; persist(); writeStore({}); hideModal(); loadLevel(); toast('Progressi azzerati');
+      save.levels = { ...save.levels, normale: 1, difficile: 1, esperto: 1 }; persist(); writeStore({}); hideModal(); loadLevel(); toast('Progressi azzerati');
     } },
     { label: 'Chiudi', cls: 'primary', fn: hideModal },
   ]);

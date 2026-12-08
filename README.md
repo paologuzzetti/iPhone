@@ -31,8 +31,10 @@ La partita in corso viene salvata a ogni mossa: chiudendo o sospendendo l'app si
 
 ## Varianti
 
+Si attivano con gli interruttori nella schermata iniziale; tutti spenti = gioco classico.
+
 - **Esperto**: solidi più grandi (anche Castello e Cubo forato, con ponti e gallerie), da 400 a 800 frecce.
-- **Lucchetti** (da Normale in su, dal livello 3): una freccia col lucchetto si apre solo dopo aver liberato il numero di frecce indicato. Toccarla prima non costa vite. I livelli restano sempre risolvibili.
+- **Lucchetti** (interruttore, dal livello 3): una freccia col lucchetto si apre solo dopo aver liberato il numero di frecce indicato. Toccarla prima non costa vite. I livelli restano sempre risolvibili.
 - **Perfetto**: una sola vita.
 - **Nebbia**: si vedono solo le frecce vicine al centro dello schermo.
 - **Sfida del giorno**: un livello Difficile avanzato diverso ogni giorno, con cronometro, miglior tempo e serie di giorni consecutivi.
