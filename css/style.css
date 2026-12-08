@@ -12,8 +12,9 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
+html { background-color: #0b1f26; }
 html, body {
-  margin: 0; height: 100%; overflow: hidden;
+  margin: 0; height: 100%; min-height: 100lvh; overflow: hidden;
   background: radial-gradient(120% 90% at 50% 20%, var(--bg1), var(--bg2));
   color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Rounded", "Segoe UI", Roboto, sans-serif;

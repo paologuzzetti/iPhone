@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { generate, levelParams, dailyParams, addLocks, blocker, DIFFICULTIES, SHAPES, vec } from './logic.js';
 
 // ---------------------------------------------------------------- stato
+const VERSION = 12; // mostrata in "Come si gioca"
 const STORE_KEY = 'frecce3d.v1';
 const save = (() => {
   const s = { diff: 'normale', levels: {}, sound: true, locks: false, perfect: false, fog: false, daily: { streak: 0, last: null, times: {} } };
@@ -853,7 +854,7 @@ const HOWTO = 'Ogni freccia scorre solo nel verso in cui punta.\n\n' +
   '• Nebbia: vedi solo le frecce vicine al centro dello schermo; ruota e ingrandisci per esplorare.\n' +
   '• Sfida del giorno: un livello nuovo ogni giorno, con tempo e serie di giorni consecutivi.\n' +
   '• Esperto: solidi più grandi con gallerie e ponti, da 400 a 800 frecce.';
-$('howto-btn').onclick = () => showModal('Come si gioca', HOWTO, [{ label: 'Ho capito', cls: 'primary', fn: hideModal }]);
+$('howto-btn').onclick = () => showModal('Come si gioca', HOWTO + `\n\nVersione ${VERSION}`, [{ label: 'Ho capito', cls: 'primary', fn: hideModal }]);
 
 $('settings-btn').onclick = () => {
   const mkRow = (label, key, after) => {
@@ -872,7 +873,7 @@ $('settings-btn').onclick = () => {
     mkRow('Lucchetti', 'locks', () => toast('Vale dal prossimo livello')),
     mkRow('Nebbia', 'fog', () => updateHud()),
     mkRow('Perfetto (1 vita)', 'perfect', () => toast('Vale dal prossimo livello')),
-    { label: 'Come si gioca', fn: () => showModal('Come si gioca', HOWTO, [{ label: 'Chiudi', cls: 'primary', fn: hideModal }]) },
+    { label: 'Come si gioca', fn: () => showModal('Come si gioca', HOWTO + `\n\nVersione ${VERSION}`, [{ label: 'Chiudi', cls: 'primary', fn: hideModal }]) },
     { label: 'Azzera progressi', cls: 'ghost', fn: () => {
       save.levels = { ...save.levels, normale: 1, difficile: 1, esperto: 1 }; persist(); writeStore({}); hideModal(); loadLevel(); toast('Progressi azzerati');
     } },
@@ -899,5 +900,21 @@ window.addEventListener('pagehide', saveProgress);
 requestAnimationFrame(frame);
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // quando arriva una versione nuova la pagina si ricarica da sola
+  // (la partita in corso è salvata, quindi si riprende dallo stesso punto)
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    saveProgress();
+    location.reload();
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .then((reg) => {
+      reg.update().catch(() => {});
+      // ricontrolla anche quando l'app torna in primo piano
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    })
+    .catch(() => {});
 }
