@@ -1,11 +1,14 @@
 import * as THREE from 'three';
-import { generate, levelParams, blocker, DIFFICULTIES, SHAPES, vec } from './logic.js';
+import { generate, levelParams, dailyParams, addLocks, blocker, DIFFICULTIES, SHAPES, vec } from './logic.js';
 
 // ---------------------------------------------------------------- stato
 const STORE_KEY = 'frecce3d.v1';
 const save = (() => {
-  let s = { diff: 'normale', levels: { facile: 1, normale: 1, difficile: 1 }, sound: true };
+  const s = { diff: 'normale', levels: {}, sound: true, perfect: false, fog: false, daily: { streak: 0, last: null, times: {} } };
   try { Object.assign(s, JSON.parse(localStorage.getItem(STORE_KEY) || '{}')); } catch (e) { /* vuoto */ }
+  s.levels = { facile: 1, normale: 1, difficile: 1, esperto: 1, ...s.levels };
+  s.daily = { streak: 0, last: null, times: {}, ...s.daily };
+  if (!DIFFICULTIES[s.diff]) s.diff = 'normale';
   return s;
 })();
 const persist = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(save)); } catch (e) { /* vuoto */ } };
@@ -13,11 +16,34 @@ const persist = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(sav
 // Partita in corso: frecce già liberate, vite, suggerimenti e vista.
 // Salvata a ogni mossa e quando l'app va in sospensione, così alla riapertura
 // (anche se iOS ha chiuso l'app) si riparte esattamente da dove si era.
-const PROG_KEY = 'frecce3d.progress.v1';
-const loadProgress = () => { try { return JSON.parse(localStorage.getItem(PROG_KEY) || 'null'); } catch (e) { return null; } };
-const clearProgress = () => { try { localStorage.removeItem(PROG_KEY); } catch (e) { /* vuoto */ } };
+// Un salvataggio per ogni difficoltà e uno per la sfida del giorno.
+const PROG_KEY = 'frecce3d.progress.v2';
+const progStore = () => { try { return JSON.parse(localStorage.getItem(PROG_KEY) || '{}') || {}; } catch (e) { return {}; } };
+const writeStore = (st) => { try { localStorage.setItem(PROG_KEY, JSON.stringify(st)); } catch (e) { /* vuoto */ } };
+const loadProgress = (slot) => progStore()[slot] || null;
+// conversione dal salvataggio della versione precedente (una sola partita)
+try {
+  const old = JSON.parse(localStorage.getItem('frecce3d.progress.v1') || 'null');
+  if (old && old.diff) {
+    const st = progStore();
+    if (!st[old.diff]) { st[old.diff] = old; st.last = old.diff; writeStore(st); }
+  }
+  localStorage.removeItem('frecce3d.progress.v1');
+} catch (e) { /* vuoto */ }
+const clearProgress = (slot) => { const st = progStore(); delete st[slot]; if (st.last === slot) delete st.last; writeStore(st); };
+
+// giorno locale: chiave "AAAA-MM-GG" e numero progressivo
+const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const dayNum = (d = new Date()) => Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+const fmtTime = (t) => { t = Math.floor(t); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+// cosa si sta giocando: livello normale o sfida del giorno
+let daily = false;
+const curSlot = () => (daily ? 'daily' : save.diff);
+const curLevel = () => (daily ? dayNum() : save.levels[save.diff]);
 
 const MAX_HEARTS = 3;
+const LOCK_COLOR = '#9a6410'; // frecce col lucchetto: ambra scuro
+const FOG_K = 0.095; // nebbia: raggio di visibilità, in proporzione alla distanza della vista
 const HINTS_PER_LEVEL = 3;
 const ARROW_COLOR = '#25333a'; // tutte uguali: niente aiuti dal colore
 
@@ -187,14 +213,15 @@ function buildArrowGeometry(track, s) {
 let genCache = { key: null, data: null };
 let loadToken = 0;
 function loadLevel(z = 1) {
-  const level = save.levels[save.diff];
-  const key = `${save.diff}:${level}`;
+  const level = curLevel();
+  const key = `${curSlot()}:${level}`;
   const token = ++loadToken;
   if (genCache.key === key) { buildLevel(level, genCache.data, z); return; }
   $('loading').classList.add('show');
   setTimeout(() => {
-    const p = levelParams(level, save.diff);
+    const p = daily ? dailyParams(level) : levelParams(level, save.diff);
     const data = { p, ...generate(p) };
+    addLocks(data.board, data.arrows, p.seed, p.lockFrac);
     genCache = { key, data };
     if (token === loadToken) buildLevel(level, data, z);
     $('loading').classList.remove('show');
@@ -207,7 +234,7 @@ function buildLevel(level, { p, board, arrows }, z) {
 
   if (content) {
     pivot.remove(content);
-    content.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
+    content.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) [].concat(o.material).forEach((m) => { if (m.map && m.map !== TILE) m.map.dispose(); m.dispose(); }); });
   }
   content = new THREE.Group();
   const [X, Y, Z] = board.dims;
@@ -225,24 +252,39 @@ function buildLevel(level, { p, board, arrows }, z) {
 
   const items = arrows.map((a, i) => {
     const track = buildTrack(board, a);
-    const color = new THREE.Color(ARROW_COLOR);
+    const color = new THREE.Color(a.lock ? LOCK_COLOR : ARROW_COLOR);
     const mat = new THREE.MeshLambertMaterial({
       color, side: THREE.DoubleSide, transparent: true, emissive: new THREE.Color(0x000000),
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
     });
     const mesh = new THREE.Mesh(buildArrowGeometry(track, 0), mat);
     content.add(mesh);
-    return { a, track, mesh, mat, base: color.clone(), s: 0, state: 'idle', anim: null, flash: 0, hint: false };
+    const pts = new Float32Array(a.cells.length * 3);
+    a.cells.forEach((c, k) => pts.set(board.cells[c].c, k * 3));
+    const it = { a, track, mesh, mat, base: color.clone(), s: 0, state: 'idle', anim: null, flash: 0, hint: false, pts, fade: 1, fogA: 1, badge: null, badgeN: -1 };
+    if (a.lock) {
+      // targhetta col lucchetto sopra la casella centrale della freccia
+      const mid = board.cells[a.cells[Math.floor(a.cells.length / 2)]];
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false }));
+      sp.position.set(mid.c[0] + mid.n[0] * 0.75, mid.c[1] + mid.n[1] * 0.75, mid.c[2] + mid.n[2] * 0.75);
+      sp.scale.set(1.35, 1.35, 1);
+      sp.renderOrder = 2;
+      content.add(sp);
+      it.badge = sp;
+    }
+    return it;
   });
 
-  game = { level, diff: save.diff, sig: levelSig(arrows), shapeName: SHAPES[p.shapeKey].label, board, arrows, occ, items, remaining: arrows.length, hearts: MAX_HEARTS, hints: HINTS_PER_LEVEL, playing: true, moving: 0 };
+  const maxHearts = save.perfect ? 1 : MAX_HEARTS;
+  game = { level, diff: curSlot(), daily, sig: levelSig(arrows), shapeName: SHAPES[p.shapeKey].label, board, arrows, occ, items,
+    remaining: arrows.length, maxHearts, hearts: maxHearts, hints: HINTS_PER_LEVEL, playing: true, moving: 0, elapsed: 0, focus: null };
   pivot.quaternion.copy(DEFAULT_Q);
   zoom = z; targetQ = null; panGoal = null;
   camera.position.x = 0; camera.position.y = 0;
   fitCamera();
   // riprende la partita salvata, se è proprio questo livello
-  const pr = loadProgress();
-  if (pr && pr.diff === game.diff && pr.level === level && pr.sig === game.sig) {
+  const pr = loadProgress(game.diff);
+  if (pr && pr.level === level && pr.sig === game.sig) {
     pr.removed.forEach((id) => {
       const it = items[id];
       if (!it || it.state === 'gone') return;
@@ -251,11 +293,14 @@ function buildLevel(level, { p, board, arrows }, z) {
       it.a.cells.forEach((c) => (occ[c] = -1));
       game.remaining--;
     });
-    game.hearts = pr.hearts;
+    game.maxHearts = pr.maxHearts || game.maxHearts;
+    game.hearts = Math.min(pr.hearts, game.maxHearts);
     game.hints = pr.hints;
+    game.elapsed = pr.elapsed || 0;
     if (z === 1 && pr.q) { pivot.quaternion.fromArray(pr.q); zoom = pr.zoom || 1; }
   }
   camera.position.z = baseDist * zoom;
+  updateLocks();
   updateHud();
 }
 // impronta del livello: se la generazione cambiasse, il salvataggio vecchio si ignora
@@ -267,9 +312,51 @@ function levelSig(arrows) {
 function saveProgress() {
   if (!game || !game.playing || isHome()) return;
   const removed = game.items.filter((it) => it.state === 'leaving' || it.state === 'gone').map((it) => it.a.id);
-  const data = { diff: game.diff, level: game.level, sig: game.sig, removed, hearts: game.hearts, hints: game.hints,
-    q: pivot.quaternion.toArray(), zoom };
-  try { localStorage.setItem(PROG_KEY, JSON.stringify(data)); } catch (e) { /* vuoto */ }
+  const st = progStore();
+  st[game.diff] = { level: game.level, sig: game.sig, removed, hearts: game.hearts, maxHearts: game.maxHearts, hints: game.hints,
+    elapsed: Math.round(game.elapsed), q: pivot.quaternion.toArray(), zoom };
+  st.last = game.diff;
+  writeStore(st);
+}
+// frecce liberate finora (quelle che stanno volando via contano già)
+const freedCount = () => game.arrows.length - game.remaining;
+const lockLeft = (it) => it.a.lock - freedCount();
+// aggiorna numeri e colori dei lucchetti
+function updateLocks() {
+  for (const it of game.items) {
+    if (!it.badge) continue;
+    const n = lockLeft(it);
+    if (n <= 0) {
+      content.remove(it.badge);
+      it.badge.material.map?.dispose(); it.badge.material.dispose();
+      it.badge = null;
+      it.base.set(ARROW_COLOR);
+      continue;
+    }
+    if (n === it.badgeN) continue;
+    it.badgeN = n;
+    it.badge.material.map?.dispose();
+    it.badge.material.map = badgeTexture(n);
+    it.badge.material.needsUpdate = true;
+  }
+}
+function badgeTexture(n) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  const g = cv.getContext('2d');
+  // arco del lucchetto
+  g.strokeStyle = '#ffd166'; g.lineWidth = 13;
+  g.beginPath(); g.arc(64, 46, 25, Math.PI, 0); g.lineTo(89, 60); g.moveTo(39, 46); g.lineTo(39, 60); g.stroke();
+  // corpo con il numero
+  g.fillStyle = '#ffd166';
+  g.beginPath(); g.roundRect(14, 52, 100, 68, 16); g.fill();
+  g.fillStyle = '#3a2600';
+  g.font = `800 ${n >= 100 ? 44 : 54}px -apple-system, Helvetica, Arial, sans-serif`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(String(n), 64, 88);
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
 }
 
 // ---------------------------------------------------------------- input
@@ -375,6 +462,7 @@ function tap(x, y) {
   if (cell < 0) return;
   const id = game.occ[cell];
   if (id < 0) return;
+  if (game.items[id].fogA < 0.5) return; // nella nebbia non si tocca
   activate(game.items[id]);
 }
 // Casella della superficie sotto il punto (x, y) dello schermo, o -1.
@@ -394,6 +482,17 @@ function activate(it) {
   if (it.state !== 'idle') return;
   unlockAudio();
   clearHint();
+  if (it.a.lock && lockLeft(it) > 0) {
+    // lucchetto: piccolo scatto, nessuna vita persa
+    const n = lockLeft(it);
+    it.state = 'bumping';
+    it.anim = { t: 0, reach: 0.25 };
+    game.moving++;
+    it.flash = 0.6;
+    sfx('lock');
+    toast(`Lucchetto: libera ancora ${n} frecc${n === 1 ? 'ia' : 'e'}`);
+    return;
+  }
   const b = blocker(game.board, game.occ, it.a);
   if (!b) {
     it.a.cells.forEach((c) => (game.occ[c] = -1));
@@ -402,6 +501,7 @@ function activate(it) {
     game.remaining--;
     game.moving++;
     sfx('ok');
+    updateLocks();
     updateHud();
     saveProgress();
   } else {
@@ -418,8 +518,9 @@ function activate(it) {
     saveProgress();
     if (game.hearts <= 0) {
       game.playing = false;
-      clearProgress();
-      setTimeout(() => showModal('Vite finite', 'Le frecce si sono scontrate troppe volte.\nRiprova il livello!', [
+      clearProgress(game.diff);
+      const msg = game.maxHearts === 1 ? 'Modalità perfetto: basta un errore.\nRiprova il livello!' : 'Le frecce si sono scontrate troppe volte.\nRiprova il livello!';
+      setTimeout(() => showModal(game.maxHearts === 1 ? 'Scontro!' : 'Vite finite', msg, [
         { label: 'Riprova', cls: 'primary', fn: () => { hideModal(); loadLevel(); } },
         { label: 'Menu', cls: 'ghost', fn: () => { hideModal(); goHome(); } },
       ], true), 700);
@@ -431,12 +532,13 @@ function checkWin() {
   if (game.remaining === 0 && game.moving === 0 && game.playing) {
     game.playing = false;
     sfx('win');
-    const lost = MAX_HEARTS - game.hearts;
+    const lost = Math.min(3, game.maxHearts - game.hearts);
     const stars = '★'.repeat(3 - lost) + '☆'.repeat(lost);
+    clearProgress(game.diff);
+    if (game.daily) { dailyWin(stars); return; }
     const lv = game.level;
     save.levels[save.diff] = lv + 1;
     persist();
-    clearProgress();
     setTimeout(() => showModal(`Livello ${lv} completato!`, `${stars}\n${game.arrows.length} frecce liberate`, [
       { label: 'Livello successivo', cls: 'primary', fn: () => { hideModal(); loadLevel(); } },
       { label: 'Menu', cls: 'ghost', fn: () => { hideModal(); goHome(); } },
@@ -444,10 +546,29 @@ function checkWin() {
   }
 }
 
+function dailyWin(stars) {
+  const d = save.daily, today = dayKey();
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  const first = d.last !== today;
+  if (first) d.streak = d.last === dayKey(y) ? d.streak + 1 : 1;
+  d.last = today;
+  const t = Math.round(game.elapsed);
+  const prev = d.times[today];
+  d.times[today] = prev ? Math.min(prev, t) : t;
+  // tiene solo gli ultimi 60 giorni
+  Object.keys(d.times).sort().slice(0, -60).forEach((k) => delete d.times[k]);
+  persist();
+  const rec = prev && t < prev ? '\nNuovo record di oggi!' : prev ? `\nMiglior tempo di oggi: ${fmtTime(prev)}` : '';
+  setTimeout(() => showModal('Sfida del giorno completata!',
+    `${stars}\nTempo: ${fmtTime(t)}${rec}\nSerie: ${d.streak} giorn${d.streak === 1 ? 'o' : 'i'} di fila\n\nDomani una nuova sfida.`, [
+      { label: 'Menu', cls: 'primary', fn: () => { hideModal(); goHome(); } },
+    ], true), 350);
+}
+
 // ---------------------------------------------------------------- suggerimento
 function useHint() {
   if (!game || !game.playing || game.hints <= 0) return;
-  const free = game.items.filter((it) => it.state === 'idle' && !blocker(game.board, game.occ, it.a));
+  const free = game.items.filter((it) => it.state === 'idle' && !(it.a.lock && lockLeft(it) > 0) && !blocker(game.board, game.occ, it.a));
   if (!free.length) return;
   // preferisce una freccia già visibile verso la telecamera
   const camDir = new THREE.Vector3(0, 0, 1);
@@ -505,13 +626,20 @@ function frame(now) {
   }
 
   if (game) {
+    const playingNow = game.playing && !isHome() && $('modal').classList.contains('hidden');
+    if (game.daily && playingNow) {
+      game.elapsed += dt;
+      const sec = Math.floor(game.elapsed);
+      if (sec !== game.shownSec) { game.shownSec = sec; $('diff-label').textContent = fmtTime(sec); }
+    }
+    updateFog(dt);
     for (const it of game.items) {
       if (it.state === 'leaving') {
         it.anim.v = Math.min(38, it.anim.v + 60 * dt);
         it.s += it.anim.v * dt;
         const t = it.track;
         const fade = (it.s - t.exitDist) / (t.bodyLen + 2.5);
-        it.mat.opacity = 1 - THREE.MathUtils.clamp(fade, 0, 1);
+        it.fade = 1 - THREE.MathUtils.clamp(fade, 0, 1);
         rebuild(it);
         if (fade >= 1) {
           it.state = 'gone';
@@ -532,6 +660,10 @@ function frame(now) {
       // colore: lampeggio rosso / pulsazione suggerimento
       if (it.flash > 0) it.flash = Math.max(0, it.flash - dt * 1.6);
       if (it.state !== 'gone') {
+        const op = it.fade * it.fogA;
+        it.mat.opacity = op;
+        it.mesh.visible = op > 0.01;
+        if (it.badge) { it.badge.material.opacity = it.fogA; it.badge.visible = it.fogA > 0.01; }
         it.mat.color.copy(it.base).lerp(RED, Math.min(1, it.flash * 1.4));
         if (it.hint) {
           const k = 0.5 + 0.5 * Math.sin(now / 160);
@@ -542,6 +674,34 @@ function frame(now) {
   }
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
+}
+// Nebbia: si vedono solo le frecce vicine al punto del solido al centro dello schermo.
+const _fp = new THREE.Vector3();
+function updateFog(dt) {
+  const on = save.fog && !isHome();
+  if (!on) { if (game.fogOn) game.items.forEach((it) => (it.fogA = 1)); game.fogOn = false; return; }
+  game.fogOn = true;
+  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+  const hit = raycaster.intersectObject(boxMesh, false)[0];
+  if (hit) {
+    content.worldToLocal(_fp.copy(hit.point));
+    if (!game.focus) game.focus = _fp.clone();
+    else game.focus.lerp(_fp, 1 - Math.pow(0.0001, dt));
+  }
+  if (!game.focus) { game.focus = new THREE.Vector3(...game.board.dims.map((v) => v / 2)); }
+  const f = game.focus, R2 = Math.max(3.5, FOG_K * camera.position.z);
+  for (const it of game.items) {
+    if (it.state === 'gone') continue;
+    if (it.hint) { it.fogA = 1; continue; }
+    let m = Infinity;
+    const p = it.pts;
+    for (let k = 0; k < p.length; k += 3) {
+      const dx = p[k] - f.x, dy = p[k + 1] - f.y, dz = p[k + 2] - f.z;
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d < m) m = d;
+    }
+    it.fogA = THREE.MathUtils.clamp(1 - (Math.sqrt(m) - R2) / 1.5, 0, 1);
+  }
 }
 function rebuild(it) {
   it.mesh.geometry.dispose();
@@ -572,6 +732,7 @@ function sfx(kind) {
   if (actx.state === 'suspended') actx.resume();
   if (kind === 'ok') tone(520 + Math.random() * 80, 0, 0.16, 'triangle', 0.16, 1.9);
   else if (kind === 'bad') { tone(150, 0, 0.22, 'sawtooth', 0.12, 0.6); }
+  else if (kind === 'lock') { tone(880, 0, 0.06, 'square', 0.06); tone(660, 0.07, 0.08, 'square', 0.06); }
   else if (kind === 'win') [523, 659, 784, 1046].forEach((f, i) => tone(f, i * 0.11, 0.3, 'triangle', 0.15));
 }
 function buzz() { try { navigator.vibrate?.(60); } catch (e) { /* vuoto */ } }
@@ -582,12 +743,12 @@ const HEART = '<svg viewBox="0 0 24 24" class="heart"><path d="M12 21s-7.5-4.6-9
 
 function updateHud(lostHeart = false) {
   if (!game) return;
-  $('level-name').textContent = `Livello ${game.level}`;
-  $('shape-name').textContent = game.shapeName;
+  $('level-name').textContent = game.daily ? 'Sfida del giorno' : `Livello ${game.level}`;
+  $('shape-name').textContent = game.shapeName + (save.fog ? ' · nebbia' : '');
   $('remaining').textContent = game.remaining;
-  $('diff-label').textContent = DIFFICULTIES[save.diff].label;
+  $('diff-label').textContent = game.daily ? fmtTime(game.elapsed) : DIFFICULTIES[save.diff].label;
   const hearts = $('hearts');
-  hearts.innerHTML = HEART.repeat(MAX_HEARTS);
+  hearts.innerHTML = HEART.repeat(game.maxHearts);
   [...hearts.children].forEach((h, i) => {
     if (i >= game.hearts) h.classList.add('lost');
     if (lostHeart && i === game.hearts) h.classList.add('pop');
@@ -626,12 +787,14 @@ function toast(msg) {
 
 const isHome = () => !$('home').classList.contains('hidden');
 function goHome() {
+  daily = false;
   $('hud').classList.add('hidden');
   $('home').classList.remove('hidden');
   refreshHome();
   loadLevel(1.25);
 }
-function startGame() {
+function startGame(isDaily = false) {
+  daily = isDaily;
   unlockAudio();
   $('home').classList.add('hidden');
   $('hud').classList.remove('hidden');
@@ -640,19 +803,31 @@ function startGame() {
 function refreshHome() {
   document.querySelectorAll('.diff-picker button').forEach((b) => b.classList.toggle('on', b.dataset.diff === save.diff));
   $('play').textContent = `Gioca · Livello ${save.levels[save.diff]}`;
+  document.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', !!save[c.dataset.opt]));
+  const d = save.daily, t = d.times[dayKey()];
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  const streak = d.last === dayKey() || d.last === dayKey(y) ? d.streak : 0;
+  $('daily-sub').textContent = (t ? `Fatta oggi in ${fmtTime(t)}` : 'Da fare oggi') + (streak ? ` · serie ${streak} 🔥` : '');
 }
 
 document.querySelectorAll('.diff-picker button').forEach((b) => b.addEventListener('click', () => {
   save.diff = b.dataset.diff; persist(); refreshHome(); loadLevel(1.25);
 }));
-$('play').onclick = startGame;
+$('play').onclick = () => startGame(false);
+$('daily').onclick = () => startGame(true);
+document.querySelectorAll('.chip').forEach((c) => c.addEventListener('click', () => {
+  const k = c.dataset.opt;
+  save[k] = !save[k]; persist(); refreshHome();
+  toast(k === 'perfect' ? (save.perfect ? 'Perfetto: un solo errore e si ricomincia' : 'Perfetto disattivato')
+    : (save.fog ? 'Nebbia: vedi solo le frecce al centro' : 'Nebbia disattivata'));
+}));
 $('back').onclick = goHome;
 $('hint').onclick = useHint;
 $('recenter').onclick = () => { targetQ = DEFAULT_Q.clone(); zoom = 1; panGoal = { x: 0, y: 0 }; };
 $('restart').onclick = () => {
   if (!game || !game.playing) return;
   showModal('Ricominciare il livello?', 'Le frecce liberate finora torneranno al loro posto e ripartirai con tutte le vite.', [
-    { label: 'Ricomincia', cls: 'primary', fn: () => { hideModal(); clearProgress(); loadLevel(); toast('Livello ricominciato'); } },
+    { label: 'Ricomincia', cls: 'primary', fn: () => { hideModal(); clearProgress(game.diff); loadLevel(); toast('Livello ricominciato'); } },
     { label: 'Annulla', cls: 'ghost', fn: hideModal },
   ], true);
 };
@@ -663,24 +838,35 @@ const HOWTO = 'Ogni freccia scorre solo nel verso in cui punta.\n\n' +
   '• Tocca una freccia: scorre sulla superficie (salendo anche sulle pareti interne) e vola via dal primo spigolo sporgente, se la strada è libera.\n' +
   '• Se incontra un\'altra freccia si scontra e perdi una vita.\n' +
   '• Le frecce possono piegarsi e girare attorno agli spigoli.\n' +
+  '• Le frecce col lucchetto si aprono solo dopo aver liberato il numero di frecce indicato: toccarle prima non costa vite.\n' +
   '• Libera tutte le frecce per completare il livello. Ogni livello ha sempre una soluzione.\n' +
-  '• Andando avanti i solidi cambiano forma e i livelli diventano più difficili.';
+  '• Andando avanti i solidi cambiano forma e i livelli diventano più difficili.\n\n' +
+  'Varianti\n' +
+  '• Perfetto: una sola vita, al primo scontro si ricomincia.\n' +
+  '• Nebbia: vedi solo le frecce vicine al centro dello schermo; ruota e ingrandisci per esplorare.\n' +
+  '• Sfida del giorno: un livello nuovo ogni giorno, con tempo e serie di giorni consecutivi.\n' +
+  '• Esperto: solidi più grandi con gallerie e ponti, da 400 a 800 frecce.';
 $('howto-btn').onclick = () => showModal('Come si gioca', HOWTO, [{ label: 'Ho capito', cls: 'primary', fn: hideModal }]);
 
 $('settings-btn').onclick = () => {
-  const row = document.createElement('div');
-  row.className = 'row';
-  row.innerHTML = '<span>Suoni</span>';
-  const sw = document.createElement('button');
-  sw.className = `switch ${save.sound ? 'on' : ''}`;
-  sw.setAttribute('aria-label', 'Suoni');
-  sw.onclick = () => { save.sound = !save.sound; persist(); sw.classList.toggle('on', save.sound); if (save.sound) unlockAudio(); };
-  row.appendChild(sw);
+  const mkRow = (label, key, after) => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = `<span>${label}</span>`;
+    const sw = document.createElement('button');
+    sw.className = `switch ${save[key] ? 'on' : ''}`;
+    sw.setAttribute('aria-label', label);
+    sw.onclick = () => { save[key] = !save[key]; persist(); sw.classList.toggle('on', save[key]); after?.(); };
+    row.appendChild(sw);
+    return { node: row };
+  };
   showModal('Impostazioni', '', [
-    { node: row },
+    mkRow('Suoni', 'sound', () => { if (save.sound) unlockAudio(); }),
+    mkRow('Nebbia', 'fog', () => updateHud()),
+    mkRow('Perfetto (1 vita)', 'perfect', () => toast('Vale dal prossimo livello')),
     { label: 'Come si gioca', fn: () => showModal('Come si gioca', HOWTO, [{ label: 'Chiudi', cls: 'primary', fn: hideModal }]) },
     { label: 'Azzera progressi', cls: 'ghost', fn: () => {
-      save.levels = { facile: 1, normale: 1, difficile: 1 }; persist(); clearProgress(); hideModal(); loadLevel(); toast('Progressi azzerati');
+      save.levels = { facile: 1, normale: 1, difficile: 1, esperto: 1 }; persist(); writeStore({}); hideModal(); loadLevel(); toast('Progressi azzerati');
     } },
     { label: 'Chiudi', cls: 'primary', fn: hideModal },
   ]);
@@ -693,8 +879,11 @@ window.__frecce = { get game() { return game; }, camera, get content() { return 
 resize();
 // se c'era una partita a metà sul livello attuale, si rientra direttamente in gioco
 {
-  const pr = loadProgress();
-  if (pr && pr.diff === save.diff && pr.level === save.levels[save.diff]) startGame(); else goHome();
+  const st = progStore();
+  const pr = st.last && st[st.last];
+  if (pr && st.last === 'daily' && pr.level === dayNum()) startGame(true);
+  else if (pr && st.last === save.diff && pr.level === save.levels[save.diff]) startGame(false);
+  else goHome();
 }
 // salva anche la vista quando l'app va in sospensione o viene chiusa
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveProgress(); });

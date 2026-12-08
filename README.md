@@ -29,6 +29,14 @@ Ruota il solido con le dita e tocca le frecce per liberarle.
 
 La partita in corso viene salvata a ogni mossa: chiudendo o sospendendo l'app si riprende dallo stesso punto, con le stesse frecce, vite e suggerimenti.
 
+## Varianti
+
+- **Esperto**: solidi più grandi (anche Castello e Cubo forato, con ponti e gallerie), da 400 a 800 frecce.
+- **Lucchetti** (da Normale in su, dal livello 3): una freccia col lucchetto si apre solo dopo aver liberato il numero di frecce indicato. Toccarla prima non costa vite. I livelli restano sempre risolvibili.
+- **Perfetto**: una sola vita.
+- **Nebbia**: si vedono solo le frecce vicine al centro dello schermo.
+- **Sfida del giorno**: un livello Difficile avanzato diverso ogni giorno, con cronometro, miglior tempo e serie di giorni consecutivi.
+
 Prova in locale: `python3 -m http.server` e apri `http://localhost:8000`.
 
 ## Struttura

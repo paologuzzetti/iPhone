@@ -108,7 +108,24 @@ export const SHAPES = {
       return pick === 0 ? k < 3 : pick === 1 ? k < 2 : !(corner(x) && corner(z));
     });
   } },
+  // solo Esperto: quattro torri unite in alto, con passaggi sotto i ponti
+  castello: { label: 'Castello', make(s) {
+    s = Math.max(s, 9);
+    const q = Math.max(2, Math.round(s / 4.5)), b = Math.max(2, Math.round(s / 6));
+    const side = (v) => v < q || v >= s - q;
+    return new Shape([s, s, s], (x, y, z) =>
+      y < b || (side(x) && side(z)) || (y >= s - b && (side(x) || side(z))));
+  } },
+  // solo Esperto: cubo attraversato da gallerie sui tre assi
+  forato: { label: 'Cubo forato', make(s) {
+    s = Math.max(s, 10);
+    const q = Math.max(2, Math.round(s / 6));
+    const hole = (v) => (v >= q && v < 2 * q) || (v >= s - 2 * q && v < s - q);
+    return new Shape([s, s, s], (x, y, z) =>
+      !((hole(x) && hole(y)) || (hole(y) && hole(z)) || (hole(x) && hole(z))));
+  } },
 };
+const EXPERT_CYCLE = ['cubo', 'castello', 'croce3d', 'forato', 'tacche', 'ziggurat', 'anello', 'scala', 'H', 'forato', 'castello', 'croce'];
 const SHAPE_CYCLE = ['cubo', 'L', 'scala', 'lastra', 'T', 'U', 'ziggurat', 'croce', 'tacche', 'anello', 'H', 'croce3d'];
 
 function rnd(r, a, b) { return a + Math.floor(r() * (b - a + 1)); }
@@ -453,23 +470,67 @@ export function blocker(board, occ, arrow) {
 // min/max = lato indicativo del solido; grow = ogni quanti livelli cresce;
 // h0/h1 = difficoltà al primo livello e massima; hRate = aumento per livello.
 export const DIFFICULTIES = {
-  facile:    { label: 'Facile',    min: 7,  max: 13, grow: 3, minLen: 3, maxLen: 10, turn: 0.6,  h0: 0.35, h1: 0.8, hRate: 0.025 },
-  normale:   { label: 'Normale',   min: 12, max: 22, grow: 3, minLen: 4, maxLen: 18, turn: 0.7,  h0: 0.85, h1: 1,   hRate: 0.035 },
-  difficile: { label: 'Difficile', min: 17, max: 32, grow: 2, minLen: 5, maxLen: 24, turn: 0.75, h0: 1,    h1: 1,   hRate: 0.03 },
+  facile:    { label: 'Facile',    min: 7,  max: 13, grow: 3, minLen: 3, maxLen: 10, turn: 0.6,  h0: 0.35, h1: 0.8, hRate: 0.025, lock: 0 },
+  normale:   { label: 'Normale',   min: 12, max: 22, grow: 3, minLen: 4, maxLen: 18, turn: 0.7,  h0: 0.85, h1: 1,   hRate: 0.035, lock: 0.02 },
+  difficile: { label: 'Difficile', min: 17, max: 32, grow: 2, minLen: 5, maxLen: 24, turn: 0.75, h0: 1,    h1: 1,   hRate: 0.03, lock: 0.04 },
+  esperto:   { label: 'Esperto',   min: 28, max: 38, grow: 2, minLen: 6, maxLen: 26, turn: 0.8,  h0: 1.15, h1: 1,   hRate: 0.03, lock: 0.05, cycle: EXPERT_CYCLE,
+               scale: { forato: 0.78, castello: 0.9, croce3d: 1.3, croce: 1.15, ziggurat: 1.1 } },
 };
 
-export function levelParams(level, diffKey) {
+export function levelParams(level, diffKey, daySeed = 0) {
   const d = DIFFICULTIES[diffKey];
   const di = Object.keys(DIFFICULTIES).indexOf(diffKey);
-  const seed = level * 7919 + di * 104729 + 17;
+  const seed = daySeed ? daySeed * 2654435761 % 2147483647 : level * 7919 + di * 104729 + 17;
   const r = rng(seed ^ 0x5bd1e995);
   const s = Math.min(d.max, d.min + Math.floor((level - 1) / d.grow));
-  // prima giro tutte le forme in ordine, poi forme a caso
-  const shapeKey = level <= SHAPE_CYCLE.length
-    ? SHAPE_CYCLE[level - 1]
-    : SHAPE_CYCLE[Math.floor(r() * SHAPE_CYCLE.length)];
-  const shape = SHAPES[shapeKey].make(s, r);
+  // prima giro tutte le forme in ordine, poi forme a caso (la sfida del giorno sempre a caso)
+  const cycle = d.cycle || SHAPE_CYCLE;
+  const shapeKey = level <= cycle.length && !daySeed
+    ? cycle[level - 1]
+    : cycle[Math.floor(r() * cycle.length)];
+  const shape = SHAPES[shapeKey].make(Math.round(s * ((d.scale && d.scale[shapeKey]) || 1)), r);
   // il bonus "intensità" (fino a 1.25) fa crescere ancora i livelli molto avanzati
   const hard = Math.min(d.h1 * 1.25, d.h0 + (level - 1) * d.hRate);
-  return { shape, shapeKey, seed, minLen: d.minLen, maxLen: d.maxLen, turn: d.turn, hard };
+  const lockFrac = level >= 3 ? d.lock : 0;
+  return { shape, shapeKey, seed, minLen: d.minLen, maxLen: d.maxLen, turn: d.turn, hard, lockFrac };
+}
+
+// Sfida del giorno: un livello Difficile avanzato, uguale per tutti nello stesso giorno.
+export function dailyParams(dayNum) {
+  return levelParams(24, 'difficile', dayNum + 1);
+}
+
+// ---------------------------------------------------------------- lucchetti
+// Alcune frecce hanno un lucchetto: si possono liberare solo dopo averne
+// liberate almeno `lock` altre. Per non rendere mai il livello impossibile si
+// costruisce una sequenza di soluzione che rimanda il più possibile le frecce
+// scelte; il lucchetto vale al massimo la loro posizione in quella sequenza.
+// Così, in qualunque momento, la prima freccia della sequenza non ancora
+// liberata è sempre disponibile (strada libera e lucchetto già aperto).
+export function addLocks(board, arrows, seed, frac) {
+  arrows.forEach((a) => { a.lock = 0; });
+  if (frac <= 0) return 0;
+  const r = rng(seed ^ 0x2c1b3c6d);
+  const want = Math.min(30, Math.round(arrows.length * frac));
+  const pick = new Set();
+  const order = arrows.map((a) => ({ a, k: r() })).sort((x, y) => x.k - y.k);
+  for (const { a } of order) { if (pick.size >= want) break; pick.add(a.id); }
+  const occ = new Int32Array(board.cells.length).fill(-1);
+  arrows.forEach((a) => a.cells.forEach((c) => (occ[c] = a.id)));
+  const left = new Set(arrows.map((a) => a.id));
+  let pos = 0;
+  const take = (ids) => ids.forEach((id) => {
+    if (pick.has(id)) arrows[id].lock = Math.max(1, Math.round(pos * (0.6 + 0.4 * r())));
+    left.delete(id);
+    arrows[id].cells.forEach((c) => (occ[c] = -1));
+    pos++;
+  });
+  while (left.size) {
+    const free = [...left].filter((id) => !blocker(board, occ, arrows[id]));
+    if (!free.length) break; // non succede: i livelli sono sempre risolvibili
+    const normal = free.filter((id) => !pick.has(id));
+    take(normal.length ? normal : free);
+  }
+  if (left.size) arrows.forEach((a) => { a.lock = 0; }); // prudenza
+  return arrows.filter((a) => a.lock > 0).length;
 }

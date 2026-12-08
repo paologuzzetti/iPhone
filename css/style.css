@@ -36,14 +36,29 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
   padding: calc(24px + var(--safe-t)) 24px calc(24px + var(--safe-b));
   background: linear-gradient(180deg, rgba(11, 31, 38, 0.15), rgba(11, 31, 38, 0.75) 70%);
 }
-.home-inner { width: 100%; max-width: 360px; text-align: center; margin-top: 46vh; }
+.home-inner { width: 100%; max-width: 360px; text-align: center; margin-top: 34vh; }
 .logo { display: none; }
 h1 { font-size: 44px; margin: 0 0 6px; letter-spacing: -0.5px; font-weight: 800; }
 .tagline { margin: 0 0 26px; color: var(--ink-dim); }
 .diff-picker {
   display: flex; gap: 6px; padding: 5px; border-radius: 16px; background: var(--panel); margin-bottom: 18px;
 }
-.diff-picker button { flex: 1; padding: 10px 0; border-radius: 12px; font-weight: 600; color: var(--ink-dim); }
+.diff-picker button { flex: 1; padding: 10px 0; border-radius: 12px; font-weight: 600; color: var(--ink-dim); font-size: 15px; }
+.chips { display: flex; gap: 8px; justify-content: center; margin: -6px 0 16px; }
+.chip {
+  padding: 7px 14px; border-radius: 999px; font-size: 14px; font-weight: 600; color: var(--ink-dim);
+  border: 1.5px solid rgba(246, 239, 227, 0.25);
+}
+.chip::before { content: "○ "; }
+.chip.on { color: #12333b; background: var(--accent2); border-color: var(--accent2); }
+.chip.on::before { content: "● "; }
+.daily-btn {
+  width: 100%; margin-top: 10px; padding: 11px; border-radius: 18px; background: var(--panel);
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+}
+.daily-btn b { font-size: 17px; }
+.daily-btn small { font-size: 13px; color: var(--ink-dim); font-weight: 600; }
+.daily-btn:active { transform: scale(0.98); }
 .diff-picker button.on { background: var(--ink); color: #12333b; }
 .big-btn {
   width: 100%; padding: 17px; border-radius: 18px; font-size: 20px; font-weight: 800;
