@@ -25,7 +25,9 @@ Ruota il solido con le dita e tocca le frecce per liberarle.
 ## Installare sull'iPhone
 1. Pubblica la cartella su un hosting statico HTTPS (es. GitHub Pages: Settings → Pages → branch).
 2. Apri l'indirizzo con Safari → Condividi → **Aggiungi alla schermata Home**.
-3. Si apre a schermo intero e, dopo la prima apertura, funziona anche offline.
+3. Si apre a schermo intero e, dopo la prima apertura, funziona anche offline (in aereo o senza segnale).
+
+La partita in corso viene salvata a ogni mossa: chiudendo o sospendendo l'app si riprende dallo stesso punto, con le stesse frecce, vite e suggerimenti.
 
 Prova in locale: `python3 -m http.server` e apri `http://localhost:8000`.
 

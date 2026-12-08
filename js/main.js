@@ -10,6 +10,13 @@ const save = (() => {
 })();
 const persist = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(save)); } catch (e) { /* vuoto */ } };
 
+// Partita in corso: frecce già liberate, vite, suggerimenti e vista.
+// Salvata a ogni mossa e quando l'app va in sospensione, così alla riapertura
+// (anche se iOS ha chiuso l'app) si riparte esattamente da dove si era.
+const PROG_KEY = 'frecce3d.progress.v1';
+const loadProgress = () => { try { return JSON.parse(localStorage.getItem(PROG_KEY) || 'null'); } catch (e) { return null; } };
+const clearProgress = () => { try { localStorage.removeItem(PROG_KEY); } catch (e) { /* vuoto */ } };
+
 const MAX_HEARTS = 3;
 const HINTS_PER_LEVEL = 3;
 const ARROW_COLOR = '#25333a'; // tutte uguali: niente aiuti dal colore
@@ -228,13 +235,41 @@ function buildLevel(level, { p, board, arrows }, z) {
     return { a, track, mesh, mat, base: color.clone(), s: 0, state: 'idle', anim: null, flash: 0, hint: false };
   });
 
-  game = { level, shapeName: SHAPES[p.shapeKey].label, board, arrows, occ, items, remaining: arrows.length, hearts: MAX_HEARTS, hints: HINTS_PER_LEVEL, playing: true, moving: 0 };
+  game = { level, diff: save.diff, sig: levelSig(arrows), shapeName: SHAPES[p.shapeKey].label, board, arrows, occ, items, remaining: arrows.length, hearts: MAX_HEARTS, hints: HINTS_PER_LEVEL, playing: true, moving: 0 };
   pivot.quaternion.copy(DEFAULT_Q);
   zoom = z; targetQ = null; panGoal = null;
   camera.position.x = 0; camera.position.y = 0;
   fitCamera();
+  // riprende la partita salvata, se è proprio questo livello
+  const pr = loadProgress();
+  if (pr && pr.diff === game.diff && pr.level === level && pr.sig === game.sig) {
+    pr.removed.forEach((id) => {
+      const it = items[id];
+      if (!it || it.state === 'gone') return;
+      it.state = 'gone';
+      it.mesh.visible = false;
+      it.a.cells.forEach((c) => (occ[c] = -1));
+      game.remaining--;
+    });
+    game.hearts = pr.hearts;
+    game.hints = pr.hints;
+    if (z === 1 && pr.q) { pivot.quaternion.fromArray(pr.q); zoom = pr.zoom || 1; }
+  }
   camera.position.z = baseDist * zoom;
   updateHud();
+}
+// impronta del livello: se la generazione cambiasse, il salvataggio vecchio si ignora
+function levelSig(arrows) {
+  let h = arrows.length;
+  arrows.forEach((a) => a.cells.forEach((c) => { h = (h * 31 + c) | 0; }));
+  return h;
+}
+function saveProgress() {
+  if (!game || !game.playing || isHome()) return;
+  const removed = game.items.filter((it) => it.state === 'leaving' || it.state === 'gone').map((it) => it.a.id);
+  const data = { diff: game.diff, level: game.level, sig: game.sig, removed, hearts: game.hearts, hints: game.hints,
+    q: pivot.quaternion.toArray(), zoom };
+  try { localStorage.setItem(PROG_KEY, JSON.stringify(data)); } catch (e) { /* vuoto */ }
 }
 
 // ---------------------------------------------------------------- input
@@ -368,6 +403,7 @@ function activate(it) {
     game.moving++;
     sfx('ok');
     updateHud();
+    saveProgress();
   } else {
     it.state = 'bumping';
     it.anim = { t: 0, reach: b.dist + 0.3 };
@@ -379,8 +415,10 @@ function activate(it) {
     sfx('bad');
     buzz();
     updateHud(true);
+    saveProgress();
     if (game.hearts <= 0) {
       game.playing = false;
+      clearProgress();
       setTimeout(() => showModal('Vite finite', 'Le frecce si sono scontrate troppe volte.\nRiprova il livello!', [
         { label: 'Riprova', cls: 'primary', fn: () => { hideModal(); loadLevel(); } },
         { label: 'Menu', cls: 'ghost', fn: () => { hideModal(); goHome(); } },
@@ -398,6 +436,7 @@ function checkWin() {
     const lv = game.level;
     save.levels[save.diff] = lv + 1;
     persist();
+    clearProgress();
     setTimeout(() => showModal(`Livello ${lv} completato!`, `${stars}\n${game.arrows.length} frecce liberate`, [
       { label: 'Livello successivo', cls: 'primary', fn: () => { hideModal(); loadLevel(); } },
       { label: 'Menu', cls: 'ghost', fn: () => { hideModal(); goHome(); } },
@@ -422,6 +461,7 @@ function useHint() {
   it.hint = true;
   game.hints--;
   updateHud();
+  saveProgress();
   // ruota il solido per mostrare la faccia con la punta
   const head = game.board.cells[it.a.cells[it.a.cells.length - 1]];
   const nWorld = V(head.n).applyQuaternion(pivot.quaternion).normalize();
@@ -612,7 +652,7 @@ $('recenter').onclick = () => { targetQ = DEFAULT_Q.clone(); zoom = 1; panGoal =
 $('restart').onclick = () => {
   if (!game || !game.playing) return;
   showModal('Ricominciare il livello?', 'Le frecce liberate finora torneranno al loro posto e ripartirai con tutte le vite.', [
-    { label: 'Ricomincia', cls: 'primary', fn: () => { hideModal(); loadLevel(); toast('Livello ricominciato'); } },
+    { label: 'Ricomincia', cls: 'primary', fn: () => { hideModal(); clearProgress(); loadLevel(); toast('Livello ricominciato'); } },
     { label: 'Annulla', cls: 'ghost', fn: hideModal },
   ], true);
 };
@@ -640,7 +680,7 @@ $('settings-btn').onclick = () => {
     { node: row },
     { label: 'Come si gioca', fn: () => showModal('Come si gioca', HOWTO, [{ label: 'Chiudi', cls: 'primary', fn: hideModal }]) },
     { label: 'Azzera progressi', cls: 'ghost', fn: () => {
-      save.levels = { facile: 1, normale: 1, difficile: 1 }; persist(); hideModal(); loadLevel(); toast('Progressi azzerati');
+      save.levels = { facile: 1, normale: 1, difficile: 1 }; persist(); clearProgress(); hideModal(); loadLevel(); toast('Progressi azzerati');
     } },
     { label: 'Chiudi', cls: 'primary', fn: hideModal },
   ]);
@@ -651,7 +691,14 @@ window.__frecce = { get game() { return game; }, camera, get content() { return 
 
 // ---------------------------------------------------------------- avvio
 resize();
-goHome();
+// se c'era una partita a metà sul livello attuale, si rientra direttamente in gioco
+{
+  const pr = loadProgress();
+  if (pr && pr.diff === save.diff && pr.level === save.levels[save.diff]) startGame(); else goHome();
+}
+// salva anche la vista quando l'app va in sospensione o viene chiusa
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveProgress(); });
+window.addEventListener('pagehide', saveProgress);
 requestAnimationFrame(frame);
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
